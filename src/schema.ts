@@ -42,6 +42,14 @@ export async function migrate(pool: Pool): Promise<void> {
     if (currentVersion < 1) {
       await client.query("INSERT INTO bolt.schema_version (version) VALUES (1)");
     }
+    if (currentVersion < 2) {
+      await client.query("DROP INDEX IF EXISTS bolt.jobs_pending_idx");
+      await client.query(
+        "CREATE INDEX jobs_pending_idx ON bolt.jobs (queue, priority DESC, run_at, id) WHERE status = 'pending'"
+      );
+      await client.query("UPDATE bolt.schema_version SET version = 2");
+    }
+
     await client.query("COMMIT");
   } catch (err) {
     await client.query("ROLLBACK");

@@ -18,3 +18,35 @@ export async function enqueue(
   );
   return result.rows[0];
 }
+
+// Atomically reserve one eligible job for a worker.
+export async function claimNextJob(pool: Pool, queue: string, workerId: string) {
+  if (typeof queue !== "string" || queue.trim() === "") {
+    throw new Error("claimNextJob(): queue name must be a non-empty string");
+  }
+  if (typeof workerId !== "string" || workerId.trim() === "") {
+    throw new Error("claimNextJob(): worker ID must be a non-empty string");
+  }
+
+  const result = await pool.query(
+    `WITH next_job AS (
+       SELECT id FROM bolt.jobs
+       WHERE queue = $1 AND status = 'pending'
+         AND run_at <= now() AND attempts < max_attempts
+       ORDER BY priority DESC, run_at ASC, id ASC
+       LIMIT 1
+       FOR UPDATE SKIP LOCKED
+     )
+     UPDATE bolt.jobs AS job
+     SET status = 'running',
+         attempts = job.attempts + 1,
+         locked_at = now(),
+         locked_by = $2
+     FROM next_job
+     WHERE job.id = next_job.id
+     RETURNING job.*`,
+    [queue, workerId]
+  );
+
+  return result.rows[0] ?? null;
+}
