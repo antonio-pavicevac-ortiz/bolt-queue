@@ -19,8 +19,63 @@ If your app already uses Postgres, you can run background jobs
 - [x] Milestone 5: Events (LISTEN/NOTIFY)
 - [x] Milestone 6: Stalled-job recovery
 - [x] Milestone 7: Graceful shutdown and signal handling
-- [ ] Milestone 8: CLI
+- [x] Milestone 8: CLI
 - [ ] Milestone 9: npm release
+
+## Quick setup with the CLI
+
+After the first npm release, install Bolt Queue in your Node.js project:
+
+```sh
+npm install bolt-queue
+npx bolt-queue init
+```
+
+Before running init, set `DATABASE_URL` in the shell's environment to the
+PostgreSQL connection URL for your existing database, including its host
+and database name (for example, `postgresql://localhost/my_app`).
+The role must be allowed to create or migrate the `bolt` schema. Do not
+commit passwords, pass them in command-line arguments, or run migrations
+against the wrong database. Stop older workers before upgrading.
+
+The CLI connects, calls `migrate()`, then reads the actual table metadata
+and installed schema version from PostgreSQL. It prints a compact tree with
+the columns and their types; no business tables, job payloads or credentials.
+It exits nonzero if migration or verification fails. The CLI uses a 10-second
+lock timeout and 60-second statement timeout; for large upgrades use the
+programmatic migration with appropriate database timeouts. It is safe to re-run
+against the same supported schema. It does not create the database itself
+or start workers.
+
+```text
++--------------------------------------+
+|  B O L T   / /   Q U E U E           |
+|  PostgreSQL background job queue     |
++--------------------------------------+
+[OK] PostgreSQL migration and schema inspection completed.
+
+PostgreSQL
++-- bolt (schema)
+    +-- jobs
+    |   +-- id  [bigint]
+    |   +-- queue  [text]
+    |   +-- payload  [jsonb]
+    |   ...
+    \-- schema_version
+        \-- version  [integer]
+
+Schema version: 4
+
+[OK] Ready to enqueue! Start a worker to process jobs.
+```
+
+For local development before publication, use
+`npm run build` and `node dist/cli.js init` instead of npx.
+The built ESM package also exposes its public methods from the root:
+
+```ts
+import { migrate, enqueue, runWorkerWithSignals } from "bolt-queue";
+```
 
 ## Worker example
 
@@ -31,8 +86,8 @@ const job = await enqueue(pool, "documents", { quoteId: 123 });
 ```
 
 A separately running worker uses the same PostgreSQL database. It listens to
-one named queue and receives the application's handler. (These are source
-modules for now, not published package exports.)
+one named queue and receives the application's handler. (For local development, the example imports source modules. The packed
+ESM package exports these methods from its root.)
 
 ```ts
 import { runWorker } from "./src/worker.js";

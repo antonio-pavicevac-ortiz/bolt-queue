@@ -1,0 +1,96 @@
+#!/usr/bin/env node
+import pg from "pg";
+import { migrate, SCHEMA_VERSION, UnsupportedSchemaVersionError } from "./schema.js";
+import { banner, renderSchemaTree, validateDatabaseUrl, type SchemaColumn } from "./cli-format.js";
+
+const usage = `Usage: bolt-queue init
+
+Initialize the Bolt Queue schema in an existing PostgreSQL database.
+Set DATABASE_URL to a PostgreSQL connection URL with an explicit host and database.
+The CLI does not create a database or start workers.`;
+
+const expected: Record<string, string[]> = {
+  jobs: ["id", "queue", "payload", "status", "priority", "run_at", "attempts",
+    "max_attempts", "last_error", "locked_at", "locked_by", "created_at", "lease_expires_at"],
+  schema_version: ["version"]
+};
+
+function safeErrorCode(error: unknown): string {
+  if (typeof error === "object" && error !== null && "code" in error &&
+      typeof error.code === "string" && /^(?:[0-9A-Z]{5}|ECONNREFUSED|ENOTFOUND|ETIMEDOUT|ECONNRESET|EHOSTUNREACH|EAI_AGAIN)$/.test(error.code)) {
+    return ` (${error.code})`;
+  }
+  return "";
+}
+
+async function main(args: string[]): Promise<number> {
+  if (args.length === 0 || (args.length === 1 && ["--help", "-h", "help"].includes(args[0]!)) ||
+      (args.length === 2 && args[0] === "init" && ["--help", "-h"].includes(args[1]!))) {
+    console.log(usage);
+    return 0;
+  }
+  if (args.length !== 1 || args[0] !== "init") {
+    console.error("Unknown command or arguments.\n" + usage);
+    return 1;
+  }
+
+  let connectionString: string;
+  try {
+    connectionString = validateDatabaseUrl(process.env.DATABASE_URL);
+  } catch (error) {
+    // validateDatabaseUrl throws only fixed, credential-free messages.
+    console.error((error as Error).message);
+    return 1;
+  }
+
+  let pool: pg.Pool | undefined;
+  let migrated = false;
+  let tree: string;
+  try {
+    pool = new pg.Pool({
+      connectionString, max: 1, connectionTimeoutMillis: 5000,
+      lock_timeout: 10000, statement_timeout: 60000, query_timeout: 65000
+    });
+    // pg emits idle-client errors on the pool, not via a query rejection.
+    // Keep output credential-free even if a socket drops between queries.
+    pool.on("error", () => console.error("PostgreSQL connection interrupted."));
+    try {
+      await migrate(pool);
+      migrated = true;
+      const result = await pool.query<SchemaColumn>(`
+        SELECT c.relname AS table_name, a.attname AS column_name,
+               pg_catalog.format_type(a.atttypid, a.atttypmod) AS data_type
+        FROM pg_catalog.pg_attribute a
+        JOIN pg_catalog.pg_class c ON c.oid = a.attrelid
+        JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
+        WHERE n.nspname = 'bolt' AND c.relname IN ('jobs', 'schema_version')
+          AND c.relkind IN ('r', 'p') AND a.attnum > 0 AND NOT a.attisdropped
+        ORDER BY c.relname, a.attnum
+      `);
+      const version = await pool.query<{ version: number }>("SELECT version FROM bolt.schema_version");
+      if (version.rows.length !== 1 || version.rows[0]?.version !== SCHEMA_VERSION ||
+          Object.entries(expected).some(([table, required]) =>
+            required.some(column => !result.rows.some(row => row.table_name === table && row.column_name === column)))) {
+        throw new Error("Unexpected schema");
+      }
+      tree = renderSchemaTree(result.rows, version.rows[0].version);
+    } finally {
+      await pool.end();
+    }
+  } catch (error) {
+    const code = safeErrorCode(error);
+    if (error instanceof UnsupportedSchemaVersionError) {
+      console.error("This database uses a newer Bolt Queue schema. Upgrade Bolt Queue before initializing.");
+    } else if (migrated) console.error(`Migration finished, but schema verification or cleanup failed${code}.`);
+    else console.error(`Bolt Queue initialization failed${code}. Check the connection, database and migration privileges.`);
+    return 1;
+  }
+
+  console.log(banner);
+  console.log("[OK] PostgreSQL migration and schema inspection completed.\n");
+  console.log(tree);
+  console.log("\n[OK] Ready to enqueue! Start a worker to process jobs.");
+  return 0;
+}
+
+process.exitCode = await main(process.argv.slice(2));
