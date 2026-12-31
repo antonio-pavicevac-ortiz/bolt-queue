@@ -46,8 +46,10 @@ await runWorker(pool, "documents", "worker-1", async (payload) => {
 Every worker claims one job at a time, runs the handler without holding a
 database connection, and saves the outcome. Parallelism comes from multiple
 workers. The worker sleeps when its queue is empty. A handler failure
-reschedules the job with a fixed delay if attempts remain; otherwise the job
-becomes failed. Success clears the last error. Errors should not contain
+reschedules the job if attempts remain; otherwise the job becomes failed.
+Retries use exponential backoff with jitter: the delay starts at
+`retryDelayMs`, doubles after each failed attempt, is capped at 1 hour, and
+is then randomly reduced to 50–100% so failed jobs don't all retry at once. Success clears the last error. Errors should not contain
 secrets, because their messages are stored in the jobs table.
 
 `processNextJob()` performs one iteration; it returns null when idle or an

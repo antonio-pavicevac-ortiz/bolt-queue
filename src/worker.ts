@@ -1,5 +1,5 @@
-import type { Pool } from "pg";
 import { setTimeout as sleep } from "node:timers/promises";
+import type { Pool } from "pg";
 import { claimNextJob } from "./queue.js";
 
 export interface Job {
@@ -84,7 +84,7 @@ export async function processNextJob(
     `UPDATE bolt.jobs
      SET status = CASE WHEN attempts < max_attempts THEN 'pending' ELSE 'failed' END,
          run_at = CASE WHEN attempts < max_attempts
-                       THEN now() + $4::bigint * interval '1 millisecond'
+                       THEN now() + LEAST($4::bigint * power(2, attempts - 1), 3600000) * (0.5 + random() * 0.5) * interval '1 millisecond'
                        ELSE run_at END,
          last_error = $5, locked_at = NULL, locked_by = NULL
      WHERE id = $1 AND status = 'running' AND locked_by = $2 AND attempts = $3
