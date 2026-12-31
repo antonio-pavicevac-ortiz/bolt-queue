@@ -18,7 +18,7 @@ If your app already uses Postgres, you can run background jobs
 - [x] Milestone 4: Worker loop and retries
 - [x] Milestone 5: Events (LISTEN/NOTIFY)
 - [x] Milestone 6: Stalled-job recovery
-- [ ] Milestone 7: Graceful shutdown and signal handling
+- [x] Milestone 7: Graceful shutdown and signal handling
 - [ ] Milestone 8: CLI
 - [ ] Milestone 9: npm release
 
@@ -56,8 +56,8 @@ secrets, because their messages are stored in the jobs table.
 outcome with the job ID and status (completed, retried or failed).
 `runWorker()` optionally accepts an AbortSignal: on abort it stops taking new
 jobs after the one already claimed finishes, without closing the caller's
-pool. A hung handler can prevent it from stopping. OS signal handling,
-timeouts and full graceful shutdown are future work.
+pool. A hung handler can prevent it from stopping. See graceful shutdown
+below for programmatic and process-signal integration.
 
 A database error while claiming or persisting a result rejects the worker
 promise instead of silently retrying a possibly completed handler. The caller
@@ -153,9 +153,56 @@ and start updated workers afterward. Existing running rows receive a 60-second
 grace period. Older worker code cannot create or complete claims under the
 new lease constraint.
 
+## Graceful shutdown
+
+For an independently running worker, opt into SIGINT and SIGTERM handling:
+
+```ts
+import { runWorkerWithSignals } from "./src/shutdown.js";
+
+try {
+  await runWorkerWithSignals(pool, "documents", "worker-1", generatePDF, {
+    notificationPool,
+  });
+} finally {
+  // Close only the pools this entry point owns, after all workers drain.
+  await notificationPool.end();
+  await pool.end();
+}
+```
+
+On either signal the worker stops claiming jobs, finishes any already
+claimed job, keeps its lease alive until its final database update settles,
+then releases the listener and removes its own process signal handlers.
+Repeated signals do not cut off the active job. The result identifies the
+first received process signal, or null if stopped through a supplied signal.
+The library does not call process.exit or close pools it does not own.
+
+For an app that manages its own lifecycle, use `startWorker()` instead:
+
+```ts
+import { startWorker } from "./src/shutdown.js";
+
+const worker = startWorker(pool, "documents", "worker-1", generatePDF);
+void worker.stop(); // Request a stop; the same completion promise is worker.done.
+const result = await worker.waitForStop(30_000);
+if (result === "timed_out") {
+  console.warn("Worker is still draining");
+}
+await worker.done; // Do not close the pool before the worker actually finishes.
+```
+
+Await or otherwise handle rejection of `worker.done` (infrastructure errors
+still propagate). Call stop() first; waitForStop() only observes. The timeout is not a job cancellation.
+A handler must not await its own worker's stop promise, which would wait for
+itself to finish. A forcibly terminated process may leave a running job;
+recovery picks it up after the lease expires. Configure your process supervisor
+with a shutdown grace period long enough for normal jobs, and run the Node entry
+point directly in a container so it receives termination signals.
+
 ## Requirements
 
-- Node.js
+- Node.js 20.3+
 - PostgreSQL 11+
 
 Run `npm run build` for TypeScript compilation and `npm test` for integration

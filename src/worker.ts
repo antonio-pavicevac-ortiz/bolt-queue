@@ -83,42 +83,44 @@ export async function processNextJob(
   let handlerError: unknown;
   const stopHeartbeat = startHeartbeat(pool, id, workerId, attempts, leaseDurationMs, heartbeatIntervalMs);
   try {
-    await handler(job.payload, job);
-  } catch (error) {
-    handlerError = error;
-    failure = errorMessage(error);
+    try {
+      await handler(job.payload, job);
+    } catch (error) {
+      handlerError = error;
+      failure = errorMessage(error);
+    }
+
+    // Only this particular claim may change its status. A later attempt, even
+    // with the same worker ID, cannot be overwritten by a stale handler.
+    const owned = [id, workerId, attempts];
+    if (failure === undefined) {
+      const result = await pool.query(
+        `UPDATE bolt.jobs SET status = 'completed', last_error = NULL,
+           locked_at = NULL, locked_by = NULL, lease_expires_at = NULL
+         WHERE id = $1 AND status = 'running' AND locked_by = $2 AND attempts = $3`,
+        owned
+      );
+      if (result.rowCount !== 1) throw new LostJobOwnershipError(id);
+      return { jobId: id, status: "completed" };
+    }
+
+    const result = await pool.query<{ status: "pending" | "failed" }>(
+      `UPDATE bolt.jobs
+       SET status = CASE WHEN attempts < max_attempts THEN 'pending' ELSE 'failed' END,
+           run_at = CASE WHEN attempts < max_attempts
+                         THEN now() + LEAST($4::bigint * power(2, attempts - 1), 3600000) * (0.5 + random() * 0.5) * interval '1 millisecond'
+                         ELSE run_at END,
+           last_error = $5, locked_at = NULL, locked_by = NULL, lease_expires_at = NULL
+       WHERE id = $1 AND status = 'running' AND locked_by = $2 AND attempts = $3
+       RETURNING status`,
+      [...owned, retryDelayMs, failure]
+    );
+    const updated = result.rows[0];
+    if (!updated) throw new LostJobOwnershipError(id, handlerError);
+    return { jobId: id, status: updated.status === "pending" ? "retried" : "failed" };
   } finally {
     await stopHeartbeat();
   }
-
-  // Only this particular claim may change its status. A later attempt, even
-  // with the same worker ID, cannot be overwritten by a stale handler.
-  const owned = [id, workerId, attempts];
-  if (failure === undefined) {
-    const result = await pool.query(
-      `UPDATE bolt.jobs SET status = 'completed', last_error = NULL,
-         locked_at = NULL, locked_by = NULL, lease_expires_at = NULL
-       WHERE id = $1 AND status = 'running' AND locked_by = $2 AND attempts = $3`,
-      owned
-    );
-    if (result.rowCount !== 1) throw new LostJobOwnershipError(id);
-    return { jobId: id, status: "completed" };
-  }
-
-  const result = await pool.query<{ status: "pending" | "failed" }>(
-    `UPDATE bolt.jobs
-     SET status = CASE WHEN attempts < max_attempts THEN 'pending' ELSE 'failed' END,
-         run_at = CASE WHEN attempts < max_attempts
-                       THEN now() + LEAST($4::bigint * power(2, attempts - 1), 3600000) * (0.5 + random() * 0.5) * interval '1 millisecond'
-                       ELSE run_at END,
-         last_error = $5, locked_at = NULL, locked_by = NULL, lease_expires_at = NULL
-     WHERE id = $1 AND status = 'running' AND locked_by = $2 AND attempts = $3
-     RETURNING status`,
-    [...owned, retryDelayMs, failure]
-  );
-  const updated = result.rows[0];
-  if (!updated) throw new LostJobOwnershipError(id, handlerError);
-  return { jobId: id, status: updated.status === "pending" ? "retried" : "failed" };
 }
 
 // A sequential worker. Run multiple workers for parallel job execution.
