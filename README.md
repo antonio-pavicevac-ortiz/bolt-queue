@@ -17,7 +17,7 @@ If your app already uses Postgres, you can run background jobs
 - [x] Milestone 3: Atomic job claiming (`claimNextJob()`)
 - [x] Milestone 4: Worker loop and retries
 - [x] Milestone 5: Events (LISTEN/NOTIFY)
-- [ ] Milestone 6: Stalled-job recovery
+- [x] Milestone 6: Stalled-job recovery
 - [ ] Milestone 7: Graceful shutdown and signal handling
 - [ ] Milestone 8: CLI
 - [ ] Milestone 9: npm release
@@ -59,11 +59,12 @@ jobs after the one already claimed finishes, without closing the caller's
 pool. A hung handler can prevent it from stopping. OS signal handling,
 timeouts and full graceful shutdown are future work.
 
-A database error or lost claim ownership rejects the worker promise instead
-of silently retrying a possibly completed handler. The caller or process
-supervisor should handle this rejection. A crash or a database
-failure after a claim can leave a job running until stalled-job recovery is
-implemented. Handlers should be idempotent: executing external side effects
+A database error while claiming or persisting a result rejects the worker
+promise instead of silently retrying a possibly completed handler. The caller
+or process supervisor should handle this rejection. If a handler loses its
+claim to recovery, `processNextJob()` rejects with LostJobOwnershipError;
+`runWorker()` reports it through the optional onLostOwnership callback and
+continues. Handlers should be idempotent: executing external side effects
 exactly once is not guaranteed.
 
 ## Optional immediate worker wake-ups
@@ -106,6 +107,51 @@ the subscription. NOTIFY is not durable, and adding a notification trigger
 introduces a little commit overhead. Transactions that send NOTIFY cannot use
 PostgreSQL's two-phase PREPARE TRANSACTION. At very high enqueue rates, consider
 these database tradeoffs.
+
+## Stalled-job recovery
+
+Every claim now has a lease (`lease_expires_at`), a deadline stored in
+PostgreSQL. The worker periodically renews that lease while the application
+handler is running. Healthy long-running jobs remain claimed, even when the
+handler takes longer than the original lease.
+
+```ts
+await runWorker(pool, "documents", "worker-1", generatePDF, {
+  leaseDurationMs: 60_000,
+  heartbeatIntervalMs: 15_000,
+  recoveryIntervalMs: 5_000,
+  onLostOwnership: (error) => console.warn(error.message),
+});
+```
+
+These are the defaults for the three intervals. Each worker checks its own
+queue on startup and periodically between jobs, including while idle. If a
+worker crashes and its lease expires, recovery returns its job to pending
+(or failed if all attempts were used), clears the claim and records
+"Worker lease expired". Attempts are incremented only on the next claim.
+Recovery uses row locking and is safe with concurrent workers. Polling
+discovers recovered work even without a fresh notification.
+
+The old worker cannot overwrite a newer attempt, including when a worker ID
+is reused. Expiry merely makes a job eligible for recovery; an original
+handler can still save its result if no other worker has recovered the job.
+If you use the lower-level claim API directly, call `renewJobLease()` from
+`src/lease.ts` as needed. `recoverStalledJobs(pool, queue)` can also be called
+by a separate process to recover a bounded batch of expired jobs.
+
+A lease is not a handler timeout. A handler with external side effects can
+run more than once, so design for idempotence. CPU-bound handlers blocking
+the Node event loop, insufficient pool connections, and database outages
+can prevent heartbeats. Use a generous lease, a heartbeat interval at most
+one third of the lease, and finite connection and query timeouts for the pools (a renewal query
+timeout does not cover waiting for a free connection);
+worker processes should have unique IDs and no code should reset attempts
+on an existing claim.
+
+**Upgrading from schema v3:** stop old workers before running the v4 migration
+and start updated workers afterward. Existing running rows receive a 60-second
+grace period. Older worker code cannot create or complete claims under the
+new lease constraint.
 
 ## Requirements
 

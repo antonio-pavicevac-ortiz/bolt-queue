@@ -33,7 +33,7 @@ test("migration is idempotent and preserves existing jobs", async () => {
   await migrate(pool);
   await migrate(pool);
   const version = await pool.query("SELECT version FROM bolt.schema_version");
-  assert.equal(version.rows[0].version, 3);
+  assert.equal(version.rows[0].version, 4);
   assert.equal((await savedJob(added.id)).status, "pending");
 });
 

@@ -1,4 +1,5 @@
 import type { Pool, PoolClient } from "pg";
+import { DEFAULT_LEASE_MS, validateDelay } from "./lease.js";
 
 export async function enqueue(
   pool: Pool,
@@ -20,7 +21,14 @@ export async function enqueue(
 }
 
 // Atomically reserve one eligible job for a worker.
-export async function claimNextJob(pool: Pool, queue: string, workerId: string) {
+export async function claimNextJob(
+  pool: Pool,
+  queue: string,
+  workerId: string,
+  options: { leaseDurationMs?: number } = {}
+) {
+  const leaseDurationMs = options.leaseDurationMs ?? DEFAULT_LEASE_MS;
+  validateDelay("leaseDurationMs", leaseDurationMs, 3);
   if (typeof queue !== "string" || queue.trim() === "") {
     throw new Error("claimNextJob(): queue name must be a non-empty string");
   }
@@ -41,11 +49,12 @@ export async function claimNextJob(pool: Pool, queue: string, workerId: string) 
      SET status = 'running',
          attempts = job.attempts + 1,
          locked_at = now(),
-         locked_by = $2
+         locked_by = $2,
+         lease_expires_at = clock_timestamp() + $3::bigint * interval '1 millisecond'
      FROM next_job
      WHERE job.id = next_job.id
      RETURNING job.*`,
-    [queue, workerId]
+    [queue, workerId, leaseDurationMs]
   );
 
   return result.rows[0] ?? null;
