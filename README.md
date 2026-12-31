@@ -16,7 +16,7 @@ If your app already uses Postgres, you can run background jobs
 - [x] Milestone 2: `enqueue()` with `runAt`, `priority`, `maxAttempts`, and transactional `client`
 - [x] Milestone 3: Atomic job claiming (`claimNextJob()`)
 - [x] Milestone 4: Worker loop and retries
-- [ ] Milestone 5: Events (LISTEN/NOTIFY)
+- [x] Milestone 5: Events (LISTEN/NOTIFY)
 - [ ] Milestone 6: Stalled-job recovery
 - [ ] Milestone 7: Graceful shutdown and signal handling
 - [ ] Milestone 8: CLI
@@ -66,10 +66,51 @@ failure after a claim can leave a job running until stalled-job recovery is
 implemented. Handlers should be idempotent: executing external side effects
 exactly once is not guaranteed.
 
+## Optional immediate worker wake-ups
+
+Schema version 3 adds a trigger to notify listeners when a job insert commits.
+If the caller rolls back its transaction, no notification is delivered. Each
+notification contains a fixed-length hash of the queue name, never the job data.
+Workers use the signal only as a hint to check PostgreSQL; the jobs table
+remains the source of truth.
+
+To opt in, create a separate pool using the same database configuration, with
+enough connections for one long-lived listener per participating worker:
+
+```ts
+import pg from "pg";
+
+const notificationPool = new pg.Pool({
+  ...databaseConfig,
+  max: 1, // One LISTEN session for one worker.
+  connectionTimeoutMillis: 1000,
+});
+notificationPool.on("error", console.error);
+
+await runWorker(pool, "documents", "worker-1", generatePDF, {
+  notificationPool,
+  pollIntervalMs: 1000,
+});
+```
+
+Use direct PostgreSQL connections or session pooling for the listener; transaction
+pooling does not preserve LISTEN subscriptions. The notification pool must be
+separate from the job query pool so a listener cannot monopolize a connection
+needed to claim or complete a job. The caller owns both pools and closes them
+after its workers finish.
+
+The idle timer remains a fallback, including when the listening connection
+cannot be obtained, disconnects, or a scheduled job or retry becomes due.
+M5 does not reconnect lost listeners; restarting the worker re-establishes
+the subscription. NOTIFY is not durable, and adding a notification trigger
+introduces a little commit overhead. Transactions that send NOTIFY cannot use
+PostgreSQL's two-phase PREPARE TRANSACTION. At very high enqueue rates, consider
+these database tradeoffs.
+
 ## Requirements
 
 - Node.js
-- PostgreSQL
+- PostgreSQL 11+
 
 Run `npm run build` for TypeScript compilation and `npm test` for integration
 tests against the local `bolt_test` database.

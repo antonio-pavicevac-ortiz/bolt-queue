@@ -50,6 +50,23 @@ export async function migrate(pool: Pool): Promise<void> {
       await client.query("UPDATE bolt.schema_version SET version = 2");
     }
 
+    if (currentVersion < 3) {
+      await client.query(`
+        CREATE OR REPLACE FUNCTION bolt.notify_job_added() RETURNS trigger
+        LANGUAGE plpgsql AS $$
+        BEGIN
+          -- A bounded queue identifier, never the job's payload.
+          PERFORM pg_notify('bolt_jobs', encode(sha256(convert_to(NEW.queue, 'UTF8')), 'hex'));
+          RETURN NEW;
+        END;
+        $$;
+        CREATE TRIGGER jobs_notify_insert
+          AFTER INSERT ON bolt.jobs
+          FOR EACH ROW EXECUTE FUNCTION bolt.notify_job_added();
+      `);
+      await client.query("UPDATE bolt.schema_version SET version = 3");
+    }
+
     await client.query("COMMIT");
   } catch (err) {
     await client.query("ROLLBACK");
