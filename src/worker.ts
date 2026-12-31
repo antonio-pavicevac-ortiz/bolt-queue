@@ -1,6 +1,6 @@
-import { setTimeout as sleep } from "node:timers/promises";
 import type { Pool } from "pg";
 import { claimNextJob } from "./queue.js";
+import { JobWakeSignal, startJobListener } from "./wake.js";
 
 export interface Job {
   id: string;
@@ -23,6 +23,8 @@ export interface WorkerOptions {
   retryDelayMs?: number;
   pollIntervalMs?: number;
   signal?: AbortSignal;
+  // Optional separate pool for long-lived LISTEN sessions.
+  notificationPool?: Pool;
 }
 
 const MAX_DELAY_MS = 2_147_483_647;
@@ -96,7 +98,8 @@ export async function processNextJob(
   return { jobId: id, status: updated.status === "pending" ? "retried" : "failed" };
 }
 
-// A sequential polling worker. Run multiple workers for parallel job execution.
+// A sequential worker. Run multiple workers for parallel job execution.
+// LISTEN/NOTIFY can interrupt idle polling; the timer remains a safety net.
 // Abort stops new claims; an already claimed job is allowed to finish.
 export async function runWorker(
   pool: Pool,
@@ -105,19 +108,26 @@ export async function runWorker(
   handler: JobHandler,
   options: WorkerOptions = {}
 ): Promise<void> {
-  const { signal, pollIntervalMs = 1000, retryDelayMs = 1000 } = options;
+  const { signal, pollIntervalMs = 1000, retryDelayMs = 1000, notificationPool } = options;
   validateDelay("pollIntervalMs", pollIntervalMs, 1);
   validateDelay("retryDelayMs", retryDelayMs, 0);
-  while (!signal?.aborted) {
-    const outcome = await processNextJob(pool, queue, workerId, handler, { retryDelayMs });
-    if (!outcome && !signal?.aborted) {
-      try {
-        await sleep(pollIntervalMs, undefined, signal ? { signal } : {});
-      } catch (error) {
-        if (!signal?.aborted || !(error instanceof Error) || error.name !== "AbortError") {
-          throw error;
-        }
+  if (notificationPool === pool) {
+    throw new Error("notificationPool must be separate from the job query pool");
+  }
+  if (signal?.aborted) return;
+
+  const wake = new JobWakeSignal();
+  const closeListener = notificationPool
+    ? startJobListener(notificationPool, queue, () => wake.notify())
+    : () => {};
+  try {
+    while (!signal?.aborted) {
+      const outcome = await processNextJob(pool, queue, workerId, handler, { retryDelayMs });
+      if (!outcome && !signal?.aborted) {
+        await wake.wait(pollIntervalMs, signal);
       }
     }
+  } finally {
+    closeListener();
   }
 }
