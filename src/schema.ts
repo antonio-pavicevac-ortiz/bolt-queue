@@ -67,6 +67,21 @@ export async function migrate(pool: Pool): Promise<void> {
       await client.query("UPDATE bolt.schema_version SET version = 3");
     }
 
+    if (currentVersion < 4) {
+      await client.query(`
+        ALTER TABLE bolt.jobs ADD COLUMN lease_expires_at timestamptz;
+        UPDATE bolt.jobs
+        SET lease_expires_at = now() + interval '60 seconds'
+        WHERE status = 'running';
+        ALTER TABLE bolt.jobs ADD CONSTRAINT jobs_running_lease_check
+          CHECK ((status = 'running') = (lease_expires_at IS NOT NULL));
+        CREATE INDEX jobs_running_lease_idx
+          ON bolt.jobs (queue, lease_expires_at, id)
+          WHERE status = 'running';
+      `);
+      await client.query("UPDATE bolt.schema_version SET version = 4");
+    }
+
     await client.query("COMMIT");
   } catch (err) {
     await client.query("ROLLBACK");
