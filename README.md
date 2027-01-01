@@ -20,7 +20,7 @@ If your app already uses Postgres, you can run background jobs
 - [x] Milestone 6: Stalled-job recovery
 - [x] Milestone 7: Graceful shutdown and signal handling
 - [x] Milestone 8: CLI
-- [ ] Milestone 9: npm release
+- [x] Milestone 9: npm release
 
 ## Quick setup with the CLI
 
@@ -91,10 +91,16 @@ one named queue and receives the application's handler.
 ```ts
 import { runWorker } from "bolt-queue";
 
-await runWorker(pool, "documents", "worker-1", async (payload) => {
-  // Application-specific code: validate payload and generate the document.
-  await generatePDF(payload);
-}, { pollIntervalMs: 1000, retryDelayMs: 1000 });
+await runWorker(
+  pool,
+  "documents",
+  "worker-1",
+  async (payload) => {
+    // Application-specific code: validate payload and generate the document.
+    await generatePDF(payload);
+  },
+  { pollIntervalMs: 1000, retryDelayMs: 1000 }
+);
 ```
 
 Every worker claims one job at a time, runs the handler without holding a
