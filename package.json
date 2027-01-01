@@ -11,13 +11,18 @@
     "pretest": "npm run build",
     "prepack": "npm run build"
   },
-  "keywords": [],
-  "author": "",
-  "license": "ISC",
+  "keywords": [
+    "postgres",
+    "job-queue",
+    "background-jobs",
+    "worker"
+  ],
+  "author": "Antonio Pavicevac-Ortiz",
+  "license": "MIT",
   "description": "A PostgreSQL-backed background job queue for Node.js.",
   "dependencies": {
-    "pg": "^8.23.1",
-    "@types/pg": "^8.23.1"
+    "@types/pg": "^8.23.1",
+    "pg": "^8.23.1"
   },
   "devDependencies": {
     "@types/node": "^26.6.6",
@@ -40,5 +45,9 @@
   "files": [
     "dist",
     "README.md"
-  ]
+  ],
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/antonio-pavicevac-ortiz/bolt-queue.git"
+  }
 }
