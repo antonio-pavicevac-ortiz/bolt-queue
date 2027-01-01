@@ -24,10 +24,10 @@ If your app already uses Postgres, you can run background jobs
 
 ## Quick setup with the CLI
 
-After the first npm release, install Bolt Queue in your Node.js project:
+Install Bolt Queue and `pg` in your Node.js project:
 
 ```sh
-npm install bolt-queue
+npm install bolt-queue pg
 npx bolt-queue init
 ```
 
@@ -69,7 +69,7 @@ Schema version: 4
 [OK] Ready to enqueue! Start a worker to process jobs.
 ```
 
-For local development before publication, use
+To run the CLI from a clone of this repo, use
 `npm run build` and `node dist/cli.js init` instead of npx.
 The built ESM package also exposes its public methods from the root:
 
@@ -86,11 +86,10 @@ const job = await enqueue(pool, "documents", { quoteId: 123 });
 ```
 
 A separately running worker uses the same PostgreSQL database. It listens to
-one named queue and receives the application's handler. (For local development, the example imports source modules. The packed
-ESM package exports these methods from its root.)
+one named queue and receives the application's handler.
 
 ```ts
-import { runWorker } from "./src/worker.js";
+import { runWorker } from "bolt-queue";
 
 await runWorker(pool, "documents", "worker-1", async (payload) => {
   // Application-specific code: validate payload and generate the document.
@@ -191,7 +190,7 @@ The old worker cannot overwrite a newer attempt, including when a worker ID
 is reused. Expiry merely makes a job eligible for recovery; an original
 handler can still save its result if no other worker has recovered the job.
 If you use the lower-level claim API directly, call `renewJobLease()` from
-`src/lease.ts` as needed. `recoverStalledJobs(pool, queue)` can also be called
+`bolt-queue` as needed. `recoverStalledJobs(pool, queue)` can also be called
 by a separate process to recover a bounded batch of expired jobs.
 
 A lease is not a handler timeout. A handler with external side effects can
@@ -213,7 +212,7 @@ new lease constraint.
 For an independently running worker, opt into SIGINT and SIGTERM handling:
 
 ```ts
-import { runWorkerWithSignals } from "./src/shutdown.js";
+import { runWorkerWithSignals } from "bolt-queue";
 
 try {
   await runWorkerWithSignals(pool, "documents", "worker-1", generatePDF, {
@@ -236,7 +235,7 @@ The library does not call process.exit or close pools it does not own.
 For an app that manages its own lifecycle, use `startWorker()` instead:
 
 ```ts
-import { startWorker } from "./src/shutdown.js";
+import { startWorker } from "bolt-queue";
 
 const worker = startWorker(pool, "documents", "worker-1", generatePDF);
 void worker.stop(); // Request a stop; the same completion promise is worker.done.
