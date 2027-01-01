@@ -30,15 +30,38 @@ const SCHEMA_SQL = `
 
 // Any fixed number works; it just has to be the same everywhere migrate() runs
 const MIGRATION_LOCK_ID = 727_274_001;
+export const SCHEMA_VERSION = 4;
+
+export class UnsupportedSchemaVersionError extends Error {
+  constructor() {
+    super("Database schema is newer than this Bolt Queue version");
+    this.name = "UnsupportedSchemaVersionError";
+  }
+}
 
 export async function migrate(pool: Pool): Promise<void> {
   const client = await pool.connect();
   try {
     await client.query("BEGIN");
     await client.query("SELECT pg_advisory_xact_lock($1)", [MIGRATION_LOCK_ID]);
+    // Refuse future schemas before executing any version-specific DDL.
+    const table = await client.query("SELECT to_regclass('bolt.schema_version') IS NOT NULL AS exists");
+    let currentVersion = 0;
+    if (table.rows[0]?.exists) {
+      const result = await client.query("SELECT version FROM bolt.schema_version");
+      if (result.rows.length > 1) throw new Error("Bolt Queue schema_version contains multiple records");
+      if (result.rows.length === 1) {
+        const version = result.rows[0]?.version;
+        if (!Number.isInteger(version) || version < 1) {
+          throw new Error("Invalid Bolt Queue schema version");
+        }
+        currentVersion = version;
+      }
+      if (currentVersion > SCHEMA_VERSION) {
+        throw new UnsupportedSchemaVersionError();
+      }
+    }
     await client.query(SCHEMA_SQL);
-    const result = await client.query("SELECT version FROM bolt.schema_version");
-    const currentVersion = result.rows[0]?.version ?? 0;
     if (currentVersion < 1) {
       await client.query("INSERT INTO bolt.schema_version (version) VALUES (1)");
     }

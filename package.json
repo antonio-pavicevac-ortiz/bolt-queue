@@ -2,26 +2,43 @@
   "name": "bolt-queue",
   "version": "1.0.0",
   "type": "module",
-  "main": "index.js",
+  "main": "./dist/index.js",
   "scripts": {
-    "dev": "tsx watch src/index.ts",
-    "build": "tsc",
-    "test": "node --import tsx --test test/*.test.ts"
+    "dev": "tsx src/cli.ts",
+    "build": "npm run clean && tsc",
+    "test": "node --import tsx --test test/*.test.ts",
+    "clean": "node -e \"require('node:fs').rmSync('dist',{recursive:true,force:true})\"",
+    "pretest": "npm run build",
+    "prepack": "npm run build"
   },
   "keywords": [],
   "author": "",
   "license": "ISC",
-  "description": "",
+  "description": "A PostgreSQL-backed background job queue for Node.js.",
   "dependencies": {
-    "pg": "^8.23.1"
+    "pg": "^8.23.1",
+    "@types/pg": "^8.23.1"
   },
   "devDependencies": {
     "@types/node": "^26.6.6",
-    "@types/pg": "^8.23.1",
     "tsx": "^4.23.15",
     "typescript": "^7.0.2"
   },
   "engines": {
     "node": ">=20.3.0"
-  }
+  },
+  "types": "./dist/index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "import": "./dist/index.js"
+    }
+  },
+  "bin": {
+    "bolt-queue": "dist/cli.js"
+  },
+  "files": [
+    "dist",
+    "README.md"
+  ]
 }
