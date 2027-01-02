@@ -34,7 +34,7 @@ test("runs handler with payload, releases connection and records completion", { 
     // Pool max is one: this can only run if the claim released its connection.
     const running = await savedJob(job.id);
     assert.equal(running.status, "running");
-    assert.equal(running.locked_by, "worker-1");
+    assert.match(running.locked_by, /^worker-1#[0-9a-f-]{36}$/);
   });
   assert.deepEqual(outcome, { jobId: job.id, status: "completed" });
   const saved = await savedJob(job.id);
