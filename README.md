@@ -2,7 +2,7 @@
 
 A background job queue for Node.js, built on Postgres.
 
-> 🚧 Early work in progress. Not ready for production or published to npm yet.
+> 🚧 Early release. The API may still change before 1.0.
 
 ## Why
 
@@ -68,6 +68,25 @@ Schema version: 4
 
 [OK] Ready to enqueue! Start a worker to process jobs.
 ```
+
+### Check your queues
+
+With `DATABASE_URL` set, see how many jobs are in each queue:
+
+```sh
+npx bolt-queue status
+```
+
+```text
+Queue      Pending    Running  Completed     Failed
+demo             1          1          1          0
+emails           5          0          0          0
+```
+
+This command is read-only: it never creates or migrates the schema. If Bolt
+Queue is not set up in the database yet, it asks you to run `init` first.
+
+### Running from source
 
 To run the CLI from a clone of this repo, use
 `npm run build` and `node dist/cli.js init` instead of npx.
