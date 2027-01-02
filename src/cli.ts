@@ -1,11 +1,15 @@
 #!/usr/bin/env node
 import pg from "pg";
 import { migrate, SCHEMA_VERSION, UnsupportedSchemaVersionError } from "./schema.js";
-import { banner, renderSchemaTree, validateDatabaseUrl, type SchemaColumn } from "./cli-format.js";
+import { banner, renderSchemaTree, renderStatusTable, validateDatabaseUrl, type SchemaColumn } from "./cli-format.js";
+import { getQueueStatus } from "./status.js";
 
-const usage = `Usage: bolt-queue init
+const usage = `Usage: bolt-queue <command>
 
-Initialize the Bolt Queue schema in an existing PostgreSQL database.
+Commands:
+  init    Initialize the Bolt Queue schema in an existing PostgreSQL database.
+  status  Show how many jobs are in each queue, by status. Read-only.
+
 Set DATABASE_URL to a PostgreSQL connection URL with an explicit host and database.
 The CLI does not create a database or start workers.`;
 
@@ -23,13 +27,38 @@ function safeErrorCode(error: unknown): string {
   return "";
 }
 
+// Read-only: never migrates, so it is safe to run against any database.
+async function showStatus(connectionString: string): Promise<number> {
+  try {
+    const pool = new pg.Pool({
+      connectionString, max: 1, connectionTimeoutMillis: 5000,
+      statement_timeout: 10000, query_timeout: 15000
+    });
+    pool.on("error", () => console.error("PostgreSQL connection interrupted."));
+    try {
+      console.log(renderStatusTable(await getQueueStatus(pool)));
+    } finally {
+      await pool.end();
+    }
+    return 0;
+  } catch (error) {
+    const code = safeErrorCode(error);
+    // 42P01: the bolt.jobs table does not exist.
+    if (code === " (42P01)") console.error("Bolt Queue is not set up in this database. Run bolt-queue init first.");
+    else console.error(`Could not read queue status${code}. Check the connection, database and read privileges.`);
+    return 1;
+  }
+}
+
 async function main(args: string[]): Promise<number> {
+  const command = args[0];
+  const known = command === "init" || command === "status";
   if (args.length === 0 || (args.length === 1 && ["--help", "-h", "help"].includes(args[0]!)) ||
-      (args.length === 2 && args[0] === "init" && ["--help", "-h"].includes(args[1]!))) {
+      (args.length === 2 && known && ["--help", "-h"].includes(args[1]!))) {
     console.log(usage);
     return 0;
   }
-  if (args.length !== 1 || args[0] !== "init") {
+  if (args.length !== 1 || !known) {
     console.error("Unknown command or arguments.\n" + usage);
     return 1;
   }
@@ -42,6 +71,8 @@ async function main(args: string[]): Promise<number> {
     console.error((error as Error).message);
     return 1;
   }
+
+  if (command === "status") return showStatus(connectionString);
 
   let pool: pg.Pool | undefined;
   let migrated = false;

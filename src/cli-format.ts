@@ -1,3 +1,5 @@
+import type { QueueStatus } from "./status.js";
+
 export const banner = [
   "+--------------------------------------+",
   "|  B O L T   / /   Q U E U E           |",
@@ -45,4 +47,20 @@ export function renderSchemaTree(columns: SchemaColumn[], version: number): stri
   }
   lines.push("", `Schema version: ${version}`);
   return lines.join("\n");
+}
+
+export function renderStatusTable(rows: QueueStatus[]): string {
+  if (rows.length === 0) return "No jobs yet.";
+
+  // Queue names can contain anything, so never print control characters.
+  const safe = (value: string) => value.replace(/[\u0000-\u001f\u007f-\u009f]/g, "?");
+  const width = Math.max("Queue".length, ...rows.map(row => safe(row.queue).length));
+
+  const line = (queue: string, counts: (string | number)[]) =>
+    queue.padEnd(width) + counts.map(count => String(count).padStart(11)).join("");
+
+  return [
+    line("Queue", ["Pending", "Running", "Completed", "Failed"]),
+    ...rows.map(row => line(safe(row.queue), [row.pending, row.running, row.completed, row.failed]))
+  ].join("\n");
 }
