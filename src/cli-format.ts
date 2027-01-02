@@ -1,4 +1,9 @@
+import type { FailedJob } from "./failed.js";
 import type { QueueStatus } from "./status.js";
+
+// Database text can contain control characters. Never print terminal escape
+// codes or newlines from it.
+const safe = (value: string) => value.replace(/[\u0000-\u001f\u007f-\u009f]/g, "?");
 
 export const banner = [
   "+--------------------------------------+",
@@ -39,9 +44,6 @@ export function renderSchemaTree(columns: SchemaColumn[], version: number): stri
     const rows = columns.filter(column => column.table_name === table);
     for (const [columnIndex, row] of rows.entries()) {
       const lastColumn = columnIndex === rows.length - 1;
-      // PostgreSQL identifiers can contain control characters. Do not print
-      // terminal escape codes or newlines from database metadata.
-      const safe = (value: string) => value.replace(/[\u0000-\u001f\u007f-\u009f]/g, "?");
       lines.push(`    ${lastTable ? "   " : "|  "} ${lastColumn ? "\\--" : "+--"} ${safe(row.column_name)}  [${safe(row.data_type)}]`);
     }
   }
@@ -52,8 +54,6 @@ export function renderSchemaTree(columns: SchemaColumn[], version: number): stri
 export function renderStatusTable(rows: QueueStatus[]): string {
   if (rows.length === 0) return "No jobs yet.";
 
-  // Queue names can contain anything, so never print control characters.
-  const safe = (value: string) => value.replace(/[\u0000-\u001f\u007f-\u009f]/g, "?");
   const width = Math.max("Queue".length, ...rows.map(row => safe(row.queue).length));
 
   const line = (queue: string, counts: (string | number)[]) =>
@@ -63,4 +63,30 @@ export function renderStatusTable(rows: QueueStatus[]): string {
     line("Queue", ["Pending", "Running", "Completed", "Failed"]),
     ...rows.map(row => line(safe(row.queue), [row.pending, row.running, row.completed, row.failed]))
   ].join("\n");
+}
+
+function shorten(value: string, max: number): string {
+  const characters = [...safe(value.replace(/\s+/g, " ").trim())];
+  return characters.length <= max ? characters.join("") : characters.slice(0, max - 3).join("") + "...";
+}
+
+// `more` means there are older failed jobs that are not in the list.
+export function renderFailedJobs(jobs: FailedJob[], more: boolean): string {
+  if (jobs.length === 0) return "No failed jobs.";
+
+  const rows = jobs.map(job => ({
+    id: job.id,
+    queue: shorten(job.queue, 30),
+    attempts: `${job.attempts}/${job.max_attempts}`,
+    error: shorten(job.last_error ?? "", 60) || "(no error recorded)"
+  }));
+  const header = { id: "ID", queue: "Queue", attempts: "Attempts", error: "Error" };
+  const width = (key: "id" | "queue" | "attempts") => Math.max(...[header, ...rows].map(row => row[key].length));
+  const [id, queue, attempts] = [width("id"), width("queue"), width("attempts")];
+
+  const lines = [header, ...rows].map(row =>
+    `${row.id.padStart(id)}  ${row.queue.padEnd(queue)}  ${row.attempts.padStart(attempts)}  ${row.error}`);
+  if (more) lines.push("", `Showing the newest ${jobs.length}. There are older failed jobs too.`);
+  lines.push("", "To retry one: bolt-queue retry <id>");
+  return lines.join("\n");
 }

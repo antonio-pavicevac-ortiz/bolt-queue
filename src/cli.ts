@@ -1,7 +1,8 @@
 #!/usr/bin/env node
 import pg from "pg";
 import { migrate, SCHEMA_VERSION, UnsupportedSchemaVersionError } from "./schema.js";
-import { banner, renderSchemaTree, renderStatusTable, validateDatabaseUrl, type SchemaColumn } from "./cli-format.js";
+import { banner, renderFailedJobs, renderSchemaTree, renderStatusTable, validateDatabaseUrl, type SchemaColumn } from "./cli-format.js";
+import { getFailedJobs } from "./failed.js";
 import { getQueueStatus } from "./status.js";
 import { retryJob } from "./retry.js";
 
@@ -10,6 +11,7 @@ const usage = `Usage: bolt-queue <command>
 Commands:
   init        Initialize the Bolt Queue schema in an existing PostgreSQL database.
   status      Show how many jobs are in each queue, by status. Read-only.
+  failed      List the newest failed jobs, with their IDs and errors. Read-only.
   retry <id>  Put a failed job back in line with a fresh set of attempts.
 
 Set DATABASE_URL to a PostgreSQL connection URL with an explicit host and database.
@@ -62,6 +64,17 @@ function showStatus(connectionString: string): Promise<number> {
   });
 }
 
+const FAILED_LIMIT = 20;
+
+function showFailed(connectionString: string): Promise<number> {
+  return withDatabase(connectionString, "Could not read failed jobs", async pool => {
+    // Ask for one extra job to find out whether there are more.
+    const jobs = await getFailedJobs(pool, FAILED_LIMIT + 1);
+    console.log(renderFailedJobs(jobs.slice(0, FAILED_LIMIT), jobs.length > FAILED_LIMIT));
+    return 0;
+  });
+}
+
 function retry(connectionString: string, jobId: string): Promise<number> {
   return withDatabase(connectionString, `Could not retry job ${jobId}`, async pool => {
     if (await retryJob(pool, jobId)) {
@@ -80,7 +93,7 @@ function isJobId(value: string | undefined): value is string {
 
 async function main(args: string[]): Promise<number> {
   const command = args[0];
-  const known = command === "init" || command === "status" || command === "retry";
+  const known = command !== undefined && ["init", "status", "failed", "retry"].includes(command);
   if (args.length === 0 || (args.length === 1 && ["--help", "-h", "help"].includes(args[0]!)) ||
       (args.length === 2 && known && ["--help", "-h"].includes(args[1]!))) {
     console.log(usage);
@@ -107,6 +120,7 @@ async function main(args: string[]): Promise<number> {
   }
 
   if (command === "status") return showStatus(connectionString);
+  if (command === "failed") return showFailed(connectionString);
   if (command === "retry") return retry(connectionString, jobId!);
 
   let pool: pg.Pool | undefined;
