@@ -86,6 +86,33 @@ emails           5          0          0          0
 This command is read-only: it never creates or migrates the schema. If Bolt
 Queue is not set up in the database yet, it asks you to run `init` first.
 
+### Find and retry failed jobs
+
+A job that uses up all its attempts is marked `failed`. List the newest ones
+(up to 20, by when they were added) with their IDs and errors:
+
+```sh
+npx bolt-queue failed
+```
+
+```text
+ID  Queue    Attempts  Error
+ 2  reports       3/3  Worker lease expired
+ 1  emails        5/5  email service down
+
+To retry one: bolt-queue retry <id>
+```
+
+Once you have fixed the cause, put a job back in line:
+
+```sh
+npx bolt-queue retry 1
+```
+
+The job becomes `pending` right away and gets all its attempts again. Only
+failed jobs can be retried. `failed` is read-only and never prints job
+payloads, but it does print error messages.
+
 ### Running from source
 
 To run the CLI from a clone of this repo, use
@@ -214,8 +241,15 @@ discovers recovered work even without a fresh notification.
 The old worker cannot overwrite a newer attempt, including when a worker ID
 is reused. Expiry merely makes a job eligible for recovery; an original
 handler can still save its result if no other worker has recovered the job.
-If you use the lower-level claim API directly, call `renewJobLease()` from
-`bolt-queue` as needed. `recoverStalledJobs(pool, queue)` can also be called
+
+Each claim made by a worker gets its own unique owner, stored in `locked_by`
+as the worker ID plus a random part (`worker-1#...`). This also protects a job
+that was retried after failing, when its attempt numbers start again. To renew
+a lease yourself inside a handler, pass `job.locked_by` to `renewJobLease()`,
+not the worker ID. If you call `claimNextJob()` directly, use a different
+worker ID for each claim, and renew its lease as needed.
+
+`recoverStalledJobs(pool, queue)` can also be called
 by a separate process to recover a bounded batch of expired jobs.
 
 A lease is not a handler timeout. A handler with external side effects can

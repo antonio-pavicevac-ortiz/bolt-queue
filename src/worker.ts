@@ -1,3 +1,4 @@
+import { randomUUID } from "node:crypto";
 import type { Pool } from "pg";
 import { claimNextJob } from "./queue.js";
 import { JobWakeSignal, startJobListener } from "./wake.js";
@@ -75,13 +76,20 @@ export async function processNextJob(
   validateDelay("retryDelayMs", retryDelayMs, 0);
   if (typeof handler !== "function") throw new TypeError("handler must be a function");
 
-  const job: Job | null = await claimNextJob(pool, queue, workerId, { leaseDurationMs });
+  if (typeof workerId !== "string" || workerId.trim() === "") {
+    throw new Error("processNextJob(): worker ID must be a non-empty string");
+  }
+
+  // Worker names and attempt numbers can both repeat (a restarted worker, a
+  // retried job), so each claim gets its own unique owner.
+  const claimOwner = `${workerId}#${randomUUID()}`;
+  const job: Job | null = await claimNextJob(pool, queue, claimOwner, { leaseDurationMs });
   if (!job) return null;
   // Capture the claim identity before passing the job to application code.
   const { id, attempts } = job;
   let failure: string | undefined;
   let handlerError: unknown;
-  const stopHeartbeat = startHeartbeat(pool, id, workerId, attempts, leaseDurationMs, heartbeatIntervalMs);
+  const stopHeartbeat = startHeartbeat(pool, id, claimOwner, attempts, leaseDurationMs, heartbeatIntervalMs);
   try {
     try {
       await handler(job.payload, job);
@@ -92,7 +100,7 @@ export async function processNextJob(
 
     // Only this particular claim may change its status. A later attempt, even
     // with the same worker ID, cannot be overwritten by a stale handler.
-    const owned = [id, workerId, attempts];
+    const owned = [id, claimOwner, attempts];
     if (failure === undefined) {
       const result = await pool.query(
         `UPDATE bolt.jobs SET status = 'completed', last_error = NULL,
